@@ -272,9 +272,9 @@ extension App {
             case "update": selfUpdate()
             case "checkUpdate": checkForUpdate(manual: true)
             case "openCharacters": openCharacters()
-            case "openCodexResets": NSWorkspace.shared.open(URL(string: "https://codex-resets.com")!)
+            case "openCodexResets": break   // 零联网本地版：不打开 codex-resets.com（重置提醒数据源已禁用）
             case "openData": NSWorkspace.shared.open(root)
-            case "openReleases": NSWorkspace.shared.open(URL(string: "https://github.com/lokicorvus/crosspet/releases")!)
+            case "openReleases": break   // 零联网本地版：不打开 GitHub releases 页
             case "devConsole": openDevConsole()
             case "feedback": openFeedback()
             case "characterWindow": openCharacterPage()

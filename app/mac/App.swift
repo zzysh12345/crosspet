@@ -68,6 +68,11 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var userHidden = false {
         didSet { if userHidden != oldValue { applyHiddenState(); syncCompanionWindows() } }   // 快捷键藏起来：和全屏时收着一样，只是透明；额外那几只一起藏
     }
+    // 本地版新增：主桌宠不常驻——多桌宠开着、她没占着任何客户端（claim 为空）持续一段时间后收起来；
+    // 有活动（claim 出现）页面再发 mainAway=false 放出来。和快捷键藏一样走透明，不 orderOut
+    var mainAway = false {
+        didSet { if mainAway != oldValue { applyHiddenState() } }
+    }
     var hotKeyRef: EventHotKeyRef?
     var hotKeyHandlerInstalled = false
     var hotkeyFailed = false

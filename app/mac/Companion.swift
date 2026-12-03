@@ -125,6 +125,7 @@ final class Companion: NSObject, WKNavigationDelegate {
         // 一定先 setRole 再 init / setCharacter：不然页面按主桌宠演登场招呼，会写共用的 crosspet-greeted
         js("setRole('companion', \(roleInfoJSON))")
         js("init(\(app.manifestJSON))")
+        js("setPetConfig(\(app.petConfigJSON))")   // 本地版新增：可调时长
         js(app.companionLookJS)
         js("setCharacter(\(app.quote(character)))")   // 不 quiet：「噗」一下出现，说一句登场招呼
         applySizes(anchor: .corner)

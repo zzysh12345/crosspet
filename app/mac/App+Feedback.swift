@@ -237,6 +237,9 @@ extension App {
         }
         switch cmd {
         case "send":
+            // 零联网本地版：禁用反馈上传（原实现 POST 到飞书机器人 webhook）
+            done(false, "本地零联网版：反馈上传已禁用")
+            return
             let endpoint = defaults.string(forKey: "feedbackURL") ?? Self.feedbackEndpoint
             guard let url = URL(string: endpoint), url.scheme != nil else { done(false, "反馈暂时关闭了"); return }
             guard let body = msg["body"] as? String, body.utf8.count <= 20_000 else { done(false, "内容太长了，删短一点再发"); return }

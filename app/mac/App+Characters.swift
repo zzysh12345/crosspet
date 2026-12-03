@@ -97,6 +97,7 @@ extension App {
         manifestJSON = arg
         js("init(\(arg))")
         companionsJS("init(\(arg))")   // 额外那几只也换上新的清单（换衣服、改名后）
+        pushPetConfig()   // 本地版新增：可调时长（pet-config.json）
         devJS("boot(\(arg))")
         // 刚更新完（上次打开的是别的版本）：让她说一声
         let last = defaults.string(forKey: "lastVersion")
@@ -110,6 +111,25 @@ extension App {
     }
 
     /// why：为什么换（front 跟随前台 / event 跟随事件 / host 按模型 / manual 菜单或设置 / startup / skin 换衣服），记进换角色记录（反馈「角色换得不对」用）
+    /// 本地版新增：可调时长配置（~/Library/Application Support/CrossPet/pet-config.json）。
+    /// 启动时读一次，页面加载后 setPetConfig 推给主桌宠和额外那几只；改了文件重启 App 生效。
+    var petConfigJSON: String {
+        let keys = ["leaveAfterSec", "stuckAfterSec", "cliRecentSec", "sleepAfterSec", "sessionKeepSec"]
+        var cfg: [String: Any] = ["leaveAfterSec": 60, "stuckAfterSec": 180, "cliRecentSec": 600,
+                                  "sleepAfterSec": 600, "sessionKeepSec": 600]
+        if let data = try? Data(contentsOf: root.appendingPathComponent("pet-config.json")),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            for k in keys { if let v = obj[k] as? NSNumber { cfg[k] = v } }
+        }
+        return (try? JSONSerialization.data(withJSONObject: cfg)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    func pushPetConfig() {
+        let arg = petConfigJSON
+        js("setPetConfig(\(arg))")
+        companionsJS("setPetConfig(\(arg))")
+    }
+
     func switchTo(_ id: String, why: String, via: String = "") {
         let skins = defaults.dictionary(forKey: "skins") as? [String: String] ?? [:]
         Ledger.append(switchesURL, ["from": currentId ?? "", "to": id, "skin": skins[id] ?? "", "why": why, "via": via])
@@ -132,6 +152,8 @@ extension App {
         if bundle == "com.todesktop.230313mzl4w4u92" { return "cursor" }
         if bundle == "cn.trae.app" { return "trae" }   // TRAE 国内版
         if bundle == "com.zhukunpenglinyutong.ccgui" { return "ccgui" }
+        if bundle.hasPrefix("ai.opencode") { return "opencode" }   // 本地版新增：OpenCode Desktop（「程序开着就在」要认得它）
+        if bundle.hasPrefix("com.qoder") { return "qwen" }         // 本地版新增：Qoder / Qoder IDE（接在 qwen 宿主上）
         return nil
     }
 

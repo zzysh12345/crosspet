@@ -106,6 +106,10 @@ html.tucked-art #body { animation: none !important; transform: none !important; 
   color: #6b4a3a; font-size: calc(11px * var(--k)); min-height: calc(14px * var(--k)); }
 #caption:empty { visibility: hidden; }
 html.no-name #caption { display: none; }
+/* 本地版新增：不显示角色名（名牌字号归零），只留下面的来源小字；没有来源小字时整个名牌不出现 */
+#caption { font-size: 0 !important; min-height: 0; }
+#caption:not([data-label]), #caption[data-label=""] { display: none; }
+#caption[data-label]:not([data-label=""])::after { font-size: calc(8.6px * var(--k)) !important; line-height: 1.25; padding: calc(2px * var(--k)) 0; }
 /* 额外那只：同一个角色站了两只时，名字下面一行小字标客户端（「桌面」「终端」，setRole 的 info.label） */
 #caption[data-label]:not([data-label=""])::after { content: attr(data-label); display: block; text-align: center; font-size: .78em; line-height: 1.2; opacity: .65; }
 #quota { max-width: calc(236px * var(--k)); text-align: center; line-height: 1.35; margin-top: calc(2px * var(--k)); padding: calc(1px * var(--k)) calc(8px * var(--k));
@@ -306,7 +310,13 @@ for (const p of Object.keys(MOTION)) if (p.startsWith('greet_')) TRANSIENT[p] = 
 const DWELL = 2500              // 每个状态至少停留这么久，太快的切换合并成最后一个
 const BACK_TO_THINKING = 1500   // 工具做完后等这么久没有新工具，才回到「思考」
 const LISTEN_TO_THINKING = 1800 // 收到消息先「听」，稍后自动转「思考」
-const SLEEP_AFTER = 10 * 60 * 1000
+let SLEEP_AFTER = 10 * 60 * 1000   // 本地版：可由 pet-config.json 的 sleepAfterSec 调整
+// 本地版新增：外壳读 pet-config.json 后推来（App+Characters 的 pushPetConfig）
+function setPetConfig(c) {
+  if (!c || typeof c !== 'object') return
+  if (Number(c.sleepAfterSec) > 0) SLEEP_AFTER = Number(c.sleepAfterSec) * 1000
+  if (window.Companions && Companions.setConfig) Companions.setConfig(c)
+}
 
 const $ = id => document.getElementById(id)
 const pick = list => list[Math.floor(Math.random() * list.length)]
@@ -598,6 +608,8 @@ function setCodexResets(on) {
 // 失败时保留上次查到的（额度下方那一行、主动提醒照用：官方宣布不会因为断网就失效），但问她时照实说连不上
 async function fetchResets() {
   if (role !== 'main') return { ok: false, wait: 10 * 60 * 1000 }
+  // 零联网本地版：不请求 codex-resets.com，直接按「连不上」处理（安静失败）
+  return { ok: false, wait: 10 * 60 * 1000 }
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 10000)
   const fail = { ok: false, wait: 10 * 60 * 1000 }
   try {
@@ -1692,10 +1704,17 @@ function claimedOnly(character, map) {
   if (!companionsActive() || !claim?.key || !claim.key.startsWith(character + '@')) return map
   return Object.fromEntries(Object.entries(map).filter(([, e]) => character + '@' + (e?.client || character) === claim.key))
 }
+// 来源显示（本地版新增）：名牌下的小字标「哪个程序 · 什么模型」。
+// CLIENT_LABELS：客户端 id → 显示名（qwen 在这台机器上由 Qoder 的钩子驱动，标 Qoder；用回 Qwen Code CLI 的话改回来）
+const CLIENT_LABELS = { 'codex': 'Codex', 'opencode': 'OpenCode', 'qwen': 'Qoder', 'claude': 'Claude Code',
+  'claude-cli': 'Claude 终端', 'claude-desktop': 'Claude 桌面', 'deepseek': 'DeepSeek', 'gemini': 'Gemini CLI',
+  'kimi': 'Kimi', 'glm': 'ZCode', 'zcode': 'ZCode', 'workbuddy': 'WorkBuddy', 'cursor': 'Cursor',
+  'trae': 'TRAE', 'grok': 'Grok', 'hermes': 'Hermes', 'ccgui': 'CC GUI' }
 function companionLabel(p, pets, main) {
-  const same = pets.filter(x => x.character === p.character).length + (p.character === main ? 1 : 0)
-  if (same < 2 || !p.client) return ''
-  return isCliClient(p.character, p.client) ? '终端' : '桌面'
+  // 本地版：只显示「客户端 · 模型」，不再加「桌面/终端」后缀（模型名本身就能区分）
+  let label = CLIENT_LABELS[p.client] || p.client || ''
+  if (p.model) label += (label ? ' · ' : '') + p.model
+  return label
 }
 
 // 由外壳调：这个页面是主桌宠还是额外那只（默认主桌宠）
@@ -1877,9 +1896,36 @@ function windDownCompanions() {
 }
 // 主桌宠的角色有没有会话（占着客户端）：外壳问「跟随前台」换不换时一起带上（FollowPolicy.foregroundTarget）
 const mainClaimed = () => !!claim?.key
+// 本地版新增：主桌宠不常驻——按和额外那几只同样的「在场模式」规则收放：
+//   auto：claim 为空、或她占着的客户端不在干活、你也不在 AI 软件里 → 持续 LEAVE_AFTER（可调 leaveAfterSec）后收起
+//   stay / open：claim 为空、或她占着的客户端对应的程序已关 → 同上
+// 多桌宠关着不参与（原版行为：常驻）。有活动马上放出来
+let mainAwayState = null, mainIdleSince = null
+function pushMainAway(clients, foreground) {
+  if (role !== 'main') return
+  let ok = true
+  if (multiPets.on) {
+    ok = false
+    if (claim?.key) {
+      const c = (clients || []).find(x => x.key === claim.key)
+      if (c && c.working) ok = true
+      else if (multiPets.rest === 'auto') ok = Companions.petInAI(foreground, c, Date.now())   // 只看她自己的程序在不在前台
+      else ok = runningKeys ? runningKeys.has(claim.key) : !!foreground   // stay/open：程序开着就在
+    }
+  }
+  if (ok) mainIdleSince = null
+  else if (mainIdleSince == null) mainIdleSince = Date.now()
+  const away = !ok && Date.now() - mainIdleSince >= (Companions.LEAVE_AFTER || 60000)
+  if (away !== mainAwayState) { mainAwayState = away; toShell({ mainAway: away }) }
+}
 let lastMain = null   // 上次算的时候主桌宠是谁（看出换角色，见 swapMain）
 function updateCompanions() {
-  if (!companionsRunning()) { if (role === 'main' && !multiPets.on && sentCompanions !== null) windDownCompanions(); return }
+  if (!companionsRunning()) {
+    if (role === 'main' && !multiPets.on && sentCompanions !== null) windDownCompanions()
+    if (role === 'main' && !multiPets.on) $('caption').dataset.label = ''   // 来源显示：多桌宠关了就收掉小字
+    if (role === 'main') pushMainAway(null, true)   // 多桌宠关了：主桌宠回常驻（mainAway=false）
+    return
+  }
   const nowMs = Date.now(), main = mainCharacter(), chars = manifest.characters || {}
   // 没有立绘的角色（没装 / 彩蛋）开不了窗口，不算
   // current 的会话不按角色分，归主桌宠演，不进判断（不会冒出一只主桌宠角色、永远没有状态的）
@@ -1894,6 +1940,18 @@ function updateCompanions() {
     if (sw.state !== companionsState) { companionsState = sw.state; if (sw.gathered !== gathered) setGathered(sw.gathered) }
   }
   claim = Companions.mainClaim({ mainCharacter: main, foreground, clients, last: claim, nowMs })
+  // 来源显示（本地版新增）：主桌宠名牌下的小字 = 她占着的客户端 + 模型
+  if (role === 'main') {
+    let ml = ''
+    if (claim?.key) {
+      const cl = claim.key.slice(claim.key.indexOf('@') + 1)
+      const c = clients.find(x => x.key === claim.key)
+      ml = CLIENT_LABELS[cl] || cl
+      if (c?.model) ml += ' · ' + c.model
+    }
+    $('caption').dataset.label = ml
+  }
+  pushMainAway(clients, foreground)
   if (nowMs < companionsReadyAt) return
   const reactTo = chars[main]?.reactTo
   const covered = new Set(Object.keys(chars).filter(id => StandIn.covers(reactTo, main, id)))
@@ -1904,7 +1962,7 @@ function updateCompanions() {
     for (const k of runningKeys) { const client = k.slice(k.indexOf('@') + 1); characterOf[client] = Companions.clientCharacter(client, clientChars, valid) }
   }
   const r = Companions.decide({
-    nowMs, clients, claimKey: claim.key, mainCharacter: main, inAI: Companions.inAISoftware({ foreground, clients, nowMs }),
+    nowMs, clients, claimKey: claim.key, mainCharacter: main, foreground, inAI: Companions.inAISoftware({ foreground, clients, nowMs }),
     rest: multiPets.rest, gathered, running: runningKeys, coveredByStandIn: covered, prev: companionsState, workPets: multiPets.on, characterOf,
   })
   // 新来的那只的 id 不能和别的撞：集合接管了干活那只后 id 留着旧 key，那个客户端之后可能又冒一只同 key 的。

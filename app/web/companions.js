@@ -2,11 +2,10 @@
 // 纯函数，外壳和页面都不在这里读文件；「谁站着、谁离开」（decide）也在这里。
 ;(function (root) {
   // 干活判定沿用主页面的 3 分钟卡住兜底（index.html 的 STUCK_AFTER）
-  const STUCK_AFTER = 180_000
-  // 额外那只：不干活、也不在 AI 软件里，持续这么久才离开（防闪）
-  const LEAVE_AFTER = 60_000
-  // 终端在前台时，命令行客户端这么久内有过事件才算「在 AI 软件里」
-  const CLI_RECENT = 600_000
+  // 本地版新增：这三个时长可由 pet-config.json 调整（外壳启动时 setPetConfig 推来）
+  let STUCK_AFTER = 180_000
+  let LEAVE_AFTER = 60_000
+  let CLI_RECENT = 600_000
   // 主桌宠占着的客户端停下后，还粘住这么久不换
   const CLAIM_STICK = 60_000
   // 主桌宠的角色最近这么久内有过动静的会话才算占着客户端；更早的（比如前天留下的）不算，
@@ -56,10 +55,12 @@
         const ts = Number(s.ts) || 0
         const working = isWorking(s, nowMs - ts * 1000)
         const c = byKey.get(key)
-        if (!c) byKey.set(key, { key, character, client, working, lastTs: ts })
+        // model：会话条目里带的模型名（来源显示用），取最新一条非空的
+        if (!c) byKey.set(key, { key, character, client, working, lastTs: ts, model: s.model || '' })
         else {
           c.working = c.working || working
-          if (ts > c.lastTs) c.lastTs = ts
+          if (ts > c.lastTs) { if (s.model) c.model = s.model; c.lastTs = ts }
+          else if (s.model && !c.model) c.model = s.model
         }
       }
     }
@@ -104,6 +105,17 @@
     return (clients || []).some(c => isCli(c) && nowMs - c.lastTs * 1000 < CLI_RECENT)
   }
 
+  // 本地版新增：这一只宠物对应的 AI 你是不是正在用——前台是她的程序（或我们自己的窗口）、
+  // 终端时她的客户端最近有动静。原版 inAISoftware 是全局的（前台是任何 AI 程序都算所有宠物都在用），
+  // 这里按客户端拆开：你在 OpenCode 里时，闲着的 Qoder 那只照样计时离开
+  function petInAI(foreground, c, nowMs) {
+    const kind = foreground && foreground.kind
+    if (!kind || kind === 'other') return false
+    if (kind === 'ours') return true
+    if (kind === 'ai') return !foreground.client || foreground.client === (c && c.client)
+    return isCli(c) && nowMs - (c ? c.lastTs * 1000 : 0) < CLI_RECENT
+  }
+
   // 「AI 程序开着就在」（rest:'open'）：程序开着、还没会话时出哪个角色。
   // 上次在这个程序里的角色（rememberClients 记的）优先，没记过用程序默认的角色，客户端名本身是角色名（deepseek、gemini……）也算；
   // Cursor、WorkBuddy、ZCode 这类多模型的程序没记过就不知道是谁，返回 null（开始对话后再出）。没装的角色不算
@@ -129,7 +141,7 @@
   // sentHome[key] = { t: 送回去的时间, sawIdle: 之后看到过她不干活（这一轮做完了）}
   // 集合来的那只要送走，调用方同时把她的角色从 gathered 里去掉（decide 里集合来的不看 sentHome）。
   function sendHome(state, key, nowMs) {
-    const s = state || { pets: [], awaySince: null, idleSince: {}, sentHome: {}, gatherKeys: {} }
+    const s = state || { pets: [], awaySince: null, idleSince: {}, notInSince: {}, sentHome: {}, gatherKeys: {} }
     return { ...s, sentHome: { ...(s.sentHome || {}), [key]: { t: nowMs, sawIdle: false } } }
   }
 
@@ -175,7 +187,7 @@
   // - 解散时收编着的客户端还在干活：她不走，转成干活冒出来的那只（via 'work'）留着，不说 bye 再冒一次
   // - workPets 为 false（开关关着、只是集合）：不冒干活的那几只，已站着的干活那只走；集合来的照样收编、解散就走
   // - quota：同一角色只有一只为 true；主桌宠是这个角色时都为 false
-  function decide({ nowMs, clients, claimKey, mainCharacter, inAI, rest, gathered, running, coveredByStandIn, prev, workPets = true, characterOf }) {
+  function decide({ nowMs, clients, claimKey, mainCharacter, foreground, inAI, rest, gathered, running, coveredByStandIn, prev, workPets = true, characterOf }) {
     const p = prev || {}
     const covered = coveredByStandIn || new Set()
     const open = rest === 'open'
@@ -235,6 +247,7 @@
     // 1. 上次站着的：先定谁留谁走
     // 额外那只停下的时刻：这一次调用才发现她不干活就记成 nowMs（3 分钟兜底判停也一样，不按旧的 lastTs 倒推）
     const idleSince = {}
+    const notInSince = {}   // 本地版：每只「你不在她的 AI 里」从什么时候开始（petInAI 判定）
     const kept = []
     for (const pet of p.pets || []) {
       if (pet.via === 'gather') {
@@ -256,10 +269,15 @@
       if (!go && rest !== 'stay' && !open && !c.working) {
         const prevIdle = p.idleSince && p.idleSince[pet.key]
         idleSince[pet.key] = prevIdle != null ? prevIdle : nowMs
-        // 两条都不满足（不干活、不在 AI 软件里）持续 LEAVE_AFTER：从较晚的那个时刻起算
-        go = awaySince != null && nowMs - Math.max(awaySince, idleSince[pet.key]) >= LEAVE_AFTER
+        // 本地版：这只自己的 AI 还在前台 / 终端里还活跃，就不算「你离开了她」（原版是任何 AI 在前台都全局不算）
+        const mine = petInAI(foreground, c, nowMs)
+        const prevNotIn = (p.notInSince || {})[pet.key]
+        notInSince[pet.key] = mine ? null : (prevNotIn != null ? prevNotIn : nowMs)
+        const notIn = notInSince[pet.key] != null ? notInSince[pet.key] : awaySince
+        // 两条都不满足（不干活、你也不在她的 AI 里）持续 LEAVE_AFTER：从较晚的那个时刻起算
+        go = notIn != null && nowMs - Math.max(notIn, idleSince[pet.key]) >= LEAVE_AFTER
       }
-      if (go) delete idleSince[pet.key]
+      if (go) { delete idleSince[pet.key]; delete notInSince[pet.key] }
       if (go) leaving.push(pet.key)
       else kept.push({ ...pet })
     }
@@ -292,8 +310,11 @@
     for (const c of workPets ? list : []) {
       if ((!open && !c.working) || blocked(c) || taken.has(c.key)) continue
       taken.add(c.key)
-      kept.push({ key: c.key, character: c.character, client: c.client, via: 'work', quota: false })
+      kept.push({ key: c.key, character: c.character, client: c.client, model: c.model || '', via: 'work', quota: false })
     }
+
+    // 本地版新增：来源显示——每轮把客户端的最新模型名同步到对应宠物上（收编来的、沿用旧状态的也补上）
+    for (const pet of kept) if (pet.client) { const c = byKey.get(pet.key); if (c) pet.model = c.model || pet.model || '' }
 
     // 额度：同一角色只有先出现的那只显示；主桌宠是这个角色时都不显示
     const quotaShown = new Set()
@@ -305,13 +326,23 @@
     const gatherKeys = {}
     for (const pet of kept) if (pet.via === 'gather') gatherKeys[pet.character] = pet.client ? pet.key : null
 
-    return { pets: kept, leaving, answered, state: { pets: kept.map(x => ({ ...x })), awaySince, idleSince, sentHome, gatherKeys, runningSeen: [...runningSeen] } }
+    return { pets: kept, leaving, answered, state: { pets: kept.map(x => ({ ...x })), awaySince, idleSince, notInSince, sentHome, gatherKeys, runningSeen: [...runningSeen] } }
+  }
+
+  // 本地版新增：外壳从 pet-config.json 读来推给页面（index.html 的 setPetConfig 转发到这里）
+  function setConfig(c) {
+    if (!c || typeof c !== 'object') return
+    const num = (v, d) => Number(v) > 0 ? Number(v) * 1000 : d
+    if (c.stuckAfterSec) STUCK_AFTER = num(c.stuckAfterSec, STUCK_AFTER)
+    if (c.leaveAfterSec) LEAVE_AFTER = num(c.leaveAfterSec, LEAVE_AFTER)
+    if (c.cliRecentSec) CLI_RECENT = num(c.cliRecentSec, CLI_RECENT)
   }
 
   const api = {
     STUCK_AFTER, LEAVE_AFTER, CLI_RECENT, CLAIM_STICK, CLAIM_FRESH,
     WORKING_EXCLUDED, CLI_CLIENTS,
-    isCli, stuckAfter, clientsOf, mainClaim, inAISoftware, decide, sendHome, swapMain, clientCharacter, rememberClients,
+    isCli, stuckAfter, clientsOf, mainClaim, inAISoftware, petInAI, decide, sendHome, swapMain, clientCharacter, rememberClients,
+    setConfig,
   }
   root.Companions = api
   if (typeof module !== 'undefined') module.exports = api

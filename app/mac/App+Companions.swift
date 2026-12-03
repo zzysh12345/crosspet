@@ -158,6 +158,7 @@ extension App {
     /// handlePet 里调：companions / companionLeave / companionCall / eggAllowed / friendship
     func handleCompanionMessage(_ d: [String: Any]) {
         if let id = d["companionLeave"] as? String { companionLeave(id) }
+        if let away = d["mainAway"] as? Bool, away != mainAway { mainAway = away }   // 本地版新增：主桌宠不常驻
         if let list = d["companions"] as? [[String: Any]] {
             // gathering：页面说正集合着（菜单显示「解散」；开关关着时也要转发）
             let was = companionsForwarding
@@ -424,7 +425,11 @@ extension App {
         if app.processIdentifier == ProcessInfo.processInfo.processIdentifier { return ["kind": "ours"] }
         if let mapped = appToCharacter[bundle] ?? hostApp(bundle) {
             var f: [String: Any] = ["kind": "ai", "character": hostCharacter(mapped)]
-            if bundle == Self.claudeDesktopBundle { f["client"] = "claude-desktop" }
+            // 本地版新增：前台是哪个客户端（按客户端判定每只宠物在不在用，原来只有 Claude 桌面填了）
+            var cl = hostApp(bundle) ?? mapped
+            if bundle == Self.claudeDesktopBundle { cl = "claude-desktop" }
+            if bundle == "com.openai.codex" || bundle == "com.openai.chat" { cl = "codex" }
+            f["client"] = cl
             return f
         }
         if Self.terminalBundles.contains(bundle) { return ["kind": "terminal"] }

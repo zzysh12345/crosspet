@@ -469,6 +469,7 @@ name = event.get("hook_event_name") or arg_event
 source_host = character  # 不能用按模型换过的角色来分会话 / 工具计数
 client = detect_client(source_host)
 ledger_info["client"] = client   # 上面 Grok 可能把宿主换掉了，以这里为准
+model = ""   # 事件里 / 会话里记的模型名（SELF_HOSTS / MULTI_MODEL_HOSTS 分支里会填；来源显示用）
 
 
 # 从门禁到状态、模型路由、会话卡片写完共用一把宿主锁。只锁 turn_gate 会留下
@@ -604,8 +605,42 @@ HOST_DEFAULT_MODEL = {"zcode": "glm", "qwen": "qwen", "kimi": "kimi", "trae": "d
 characters_dir = app_data / "characters"
 
 
+def model_display(model: str) -> str:
+    """来源显示用的模型名：先查 model-names.json（{关键字: 显示名}，比如 provider id → 高级（Pro））；
+    认不出时取 / 后面的部分；还是 provider id 样子的（mode-xxxx…）就返回空，不显示难看的 id"""
+    m = str(model or "").strip()
+    if not m:
+        return ""
+    try:
+        names = json.loads((app_data / "model-names.json").read_text())
+        if isinstance(names, dict):
+            for key, val in names.items():
+                if key and str(key).lower() in m.lower():
+                    return str(val)
+    except Exception:
+        pass
+    if "/" in m:
+        m = m.rsplit("/", 1)[-1]
+    if re.fullmatch(r"mode-[0-9a-f]{8,}", m):
+        return ""
+    return m
+
+
 def character_for_model(model: str):
     m = model.lower()
+    # 零联网本地版新增：用户自定义模型映射（~/Library/Application Support/CrossPet/model-map.json）
+    # 格式 { "关键字": "角色id" }，对模型串做子串匹配（不区分大小写），命中即用；角色必须在 characters/ 里存在
+    try:
+        umap = json.loads((app_data / "model-map.json").read_text())
+        if isinstance(umap, dict):
+            for key, val in umap.items():
+                k = str(key).lower()
+                if k and k in m:
+                    v = str(val).lower()
+                    if (characters_dir / v).is_dir():
+                        return v
+    except Exception:
+        pass
     if "glm" in m or "zhipu" in m or "chatglm" in m or "z.ai" in m or "zai-" in m:
         return "glm"
     # coder-model：Qwen Code 用千问账号登录时报的模型别名（实为 Qwen 3.7 Max）
@@ -909,7 +944,8 @@ elif name in ("SessionEnd",):
 client_state = state_dir / f"{character}@{client}-state.json" if re.fullmatch(r"[a-z0-9-]+", client) else None
 
 state = {"pose": pose, "event": name, "tool": tool, "ts": time.time(),
-         "host": source_host, "session": turn_sid, "turn": effective_turn}
+         "host": source_host, "session": turn_sid, "turn": effective_turn,
+         "model": model_display(model) if model else ""}   # 来源显示：名牌下小字用
 if pose == "thinking" and name in ("PreInvocation", "PostToolUse", "AfterTool"):
     # 快的工具（ls、读文件、grep）从开始到结束常常不到 0.3 秒，桌宠每 0.3 秒才读一次，
     # 刚写的工具动作会被「回去思考」直接盖掉（Antigravity 甚至几毫秒内就开始下一轮思考）。
@@ -958,7 +994,16 @@ if pose:
 
 # 同一个 AI 同时开着好几个对话在干活：按会话另外记一份 <角色>-sessions.json（{会话id: {pose, event, ts}}），
 # 桌宠看到两个以上同时在干活时演「手忙脚乱」，每个对话一张小卡片。几个钩子可能同时写，用文件锁排队
-SESSION_KEEP = 10 * 60   # 多久没动静的会话不再记
+# 本地版新增：会话保留时长可由 pet-config.json 的 sessionKeepSec 调整（秒，默认 600）
+def _cfg_int(key: str, default: int) -> int:
+    try:
+        d = json.loads((app_data / "pet-config.json").read_text())
+        v = d.get(key)
+        return int(v) if isinstance(v, (int, float)) and v > 0 else default
+    except Exception:
+        return default
+
+SESSION_KEEP = _cfg_int("sessionKeepSec", 10 * 60)   # 多久没动静的会话不再记
 
 
 def update_sessions(sid: str, entry, who: str = "") -> None:
@@ -1015,7 +1060,7 @@ if session_id and (pose or name == "SessionEnd"):
     try:
         update_sessions(session_id, None if name == "SessionEnd" else
                         {"pose": state.get("after") or pose if pose == "thinking" else pose, "event": name, "ts": time.time(),
-                         "client": client})
+                         "client": client, "model": state.get("model", "")})
     except Exception:
         pass
     if name != "SessionEnd":

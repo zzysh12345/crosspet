@@ -10,6 +10,8 @@ extension App {
     /// 打开额度显示 / 页面就绪：马上问；Codex 回完一轮：隔 20 秒以上才问；定时（每分钟）：见 codexTickDue。
     /// 藏着、屏幕休眠时定时的不查（和 Windows 版 Pet.Quota.cs 一致）
     func refreshCodexQuota(_ why: CodexWhy) {
+        // 零联网本地版：禁用 GPT 额度查询（原实现起 codex app-server，由 Codex 向 OpenAI 查额度）
+        return
         guard ready, defaults.bool(forKey: "gptQuota"), !codexInFlight else { return }
         if why == .tick && (screensAsleep || userHidden) { return }
         let since = Date().timeIntervalSince(codexLiveAt)
@@ -67,6 +69,8 @@ extension App {
     // （pid、httpsPort、csrfToken）；更早的版本在 language_server 的 --csrf_token 参数里。两种都认，新的优先。
 
     func refreshAntigravityQuota() {
+        // 零联网本地版：禁用 Gemini/Antigravity 额度查询（虽只连本机 127.0.0.1，按方案一并禁用）
+        return
         guard ready, defaults.bool(forKey: "agyQuota") else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }

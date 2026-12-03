@@ -84,7 +84,7 @@ extension App {
     /// 不 orderOut：退出全屏程序的那一刻窗口如果是摘下来的，「所有桌面都显示」就失效了，
     /// 之后再放回来也只在退出全屏的那个桌面有她（isOnActiveSpace 为 false，别的桌面上右键也没反应）
     func applyHiddenState() {
-        let hidden = userHidden || hiddenForFullscreen
+        let hidden = userHidden || hiddenForFullscreen || mainAway   // 本地版：mainAway 也算收着
         panel.alphaValue = hidden ? 0 : 1
         if hidden { panel.ignoresMouseEvents = true }
         updatePageHidden()
